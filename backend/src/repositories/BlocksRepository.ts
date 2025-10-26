@@ -59,7 +59,7 @@ interface DatabaseBlock {
   utxoSetChange: number;
   utxoSetSize: number;
   totalInputAmt: number;
-  firstSeen: number;
+  firstSeen: string; // UNIX_TIMESTAMP() returns a string when applied to datetime(6)
   stale: boolean;
 }
 
@@ -131,7 +131,7 @@ class BlocksRepository {
         total_inputs,       total_outputs,            total_input_amt,   total_output_amt,
         fee_percentiles,    segwit_total_txs,         segwit_total_size, segwit_total_weight,
         median_fee_amt,     coinbase_signature_ascii, definition_hash,   index_version,
-        stale
+        stale,              first_seen
       ) VALUE (
         ?, ?, FROM_UNIXTIME(?), ?,
         ?, ?, ?, ?,
@@ -143,7 +143,7 @@ class BlocksRepository {
         ?, ?, ?, ?,
         ?, ?, ?, ?,
         ?, ?, ?, ?,
-        ?
+        ?, FROM_UNIXTIME(?)
       )`;
 
       const poolDbId = await PoolsRepository.$getPoolByUniqueId(block.extras.pool.id);
@@ -193,6 +193,7 @@ class BlocksRepository {
         poolsUpdater.currentSha,
         BlocksRepository.version,
         (block.stale ? 1 : 0),
+        block.extras.firstSeen || null
       ];
 
       await DB.query(query, params);
@@ -1117,6 +1118,27 @@ class BlocksRepository {
   }
 
   /**
+   * Get all blocks which do not have a first seen time yet
+   * 
+   * @param includeAlreadyTried Include blocks we have already tried to fetch first seen time for
+   */
+  public async $getBlocksWithoutFirstSeen(includeAlreadyTried = false): Promise<any[]> {
+    try {
+      const [rows]: any[] = await DB.query(`
+        SELECT hash, UNIX_TIMESTAMP(blockTimestamp) as timestamp
+        FROM blocks
+        WHERE first_seen IS NULL
+        ${includeAlreadyTried ? ' OR first_seen = FROM_UNIXTIME(1)' : ''}
+        ORDER BY height DESC
+      `);
+      return rows;
+    } catch (e: any) {
+      logger.err(`Cannot fetch block first seen from db. Reason: ` + (e instanceof Error ? e.message : e));
+      throw e;
+    }
+  }
+
+  /**
    * Change which block at a height belongs to the canonical chain
    * 
    * @param hash
@@ -1201,7 +1223,7 @@ class BlocksRepository {
     extras.utxoSetSize = dbBlk.utxoSetSize;
     extras.totalInputAmt = dbBlk.totalInputAmt;
     extras.virtualSize = dbBlk.weight / 4.0;
-    extras.firstSeen = dbBlk.firstSeen;
+    extras.firstSeen = parseFloat(dbBlk.firstSeen) || null;
 
     // Re-org can happen after indexing so we need to always get the
     // latest state from core

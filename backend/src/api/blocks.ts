@@ -35,6 +35,7 @@ import mempool from './mempool';
 import CpfpRepository from '../repositories/CpfpRepository';
 import { parseDATUMTemplateCreator } from '../utils/bitcoin-script';
 import database from '../database';
+import { getBlockFirstSeenFromLogs, getOldestLogTimestampFromLogs } from '../utils/file-read';
 
 class Blocks {
   private blocks: BlockExtended[] = [];
@@ -47,6 +48,7 @@ class Blocks {
   private newBlockCallbacks: ((block: BlockExtended, txIds: string[], transactions: TransactionExtended[]) => void)[] = [];
   private newAsyncBlockCallbacks: ((block: BlockExtended, txIds: string[], transactions: MempoolTransactionExtended[]) => Promise<void>)[] = [];
   private classifyingBlocks: boolean = false;
+  private oldestCoreLogTimestamp: number | undefined | null = null;
 
   private mainLoopTimeout: number = 120000;
 
@@ -364,6 +366,13 @@ class Blocks {
           extras.matchRate = auditScore.matchRate;
           extras.expectedFees = auditScore.expectedFees;
           extras.expectedWeight = auditScore.expectedWeight;
+        }
+      }
+
+      if (config.CORE_RPC.DEBUG_LOG_PATH) {
+        const oldestLog = this.getOldestCoreLogTimestamp();
+        if (oldestLog !== undefined) {
+          extras.firstSeen = getBlockFirstSeenFromLogs(block.id, block.timestamp, oldestLog);
         }
       }
     }
@@ -905,6 +914,50 @@ class Blocks {
     }
 
     return await BlocksRepository.$validateChain();
+  }
+
+  /**
+   * [INDEXING] Index all blocks first seen time from Bitcoin Core debug logs
+   */
+  public async $indexBlocksFirstSeen(): Promise<void> {
+    const old = this.oldestCoreLogTimestamp;
+    const current = this.getOldestCoreLogTimestamp(true);
+    const hasLogFileChanged = old !== null && current !== old;
+
+    if (!current) {
+      return;
+    }
+
+    // If the log file changed since last run, re-try to index blocks marked with sentinel value
+    const blocks = await BlocksRepository.$getBlocksWithoutFirstSeen(hasLogFileChanged);
+
+    if (!blocks?.length) {
+      return;
+    }
+    let timer = Date.now();
+    let indexedThisRun = 0;
+    let indexedTotal = 0;
+    logger.debug(`Indexing ${blocks.length} block first seen times${hasLogFileChanged ? ' (log file changed since last run)' : ''}`);
+    for (const block of blocks) {
+      const firstSeen = getBlockFirstSeenFromLogs(block.hash, block.timestamp, current);
+      await BlocksRepository.$saveFirstSeenTime(block.hash, firstSeen);
+
+      const cachedBlock = this.blocks.find(blk => blk.id === block.hash);
+      if (cachedBlock) {
+        cachedBlock.extras.firstSeen = firstSeen;
+      }
+
+      indexedThisRun++;
+      indexedTotal++;
+      const elapsedSeconds = (Date.now() - timer) / 1000;
+      if (elapsedSeconds > 5) {
+        const blockPerSeconds = indexedThisRun / elapsedSeconds;
+        logger.debug(`Indexed ${indexedTotal} / ${blocks.length} block first seen times (${blockPerSeconds.toFixed()}/s)`);
+        timer = Date.now();
+        indexedThisRun = 0;
+      }
+    }
+    logger.debug(`Indexing of block first seen times completed`);
   }
 
   public async $updateBlocks(): Promise<number> {
@@ -1626,6 +1679,30 @@ class Blocks {
     } catch (e) {
       logger.debug(`Unable to retrieve list of blocks for definition hash ${definitionHash} from db (exception: ${e})`);
       return null;
+    }
+  }
+
+  public getOldestCoreLogTimestamp(forceRefresh = false): number | undefined {
+    if (!forceRefresh && this.oldestCoreLogTimestamp !== null) {
+      return this.oldestCoreLogTimestamp;
+    }
+    const debugLogPath = config.CORE_RPC.DEBUG_LOG_PATH;
+    if (!debugLogPath) {
+      this.oldestCoreLogTimestamp = undefined;
+      return undefined;
+    }
+    try {
+      this.oldestCoreLogTimestamp = getOldestLogTimestampFromLogs(debugLogPath);
+      if (this.oldestCoreLogTimestamp !== undefined) {
+        logger.info(`Core debug log entries date back to ${new Date(this.oldestCoreLogTimestamp * 1000).toISOString()}`);
+      } else {
+        logger.err(`Unable to read Core debug log file at ${debugLogPath}`);
+      }
+      return this.oldestCoreLogTimestamp;
+    } catch {
+      this.oldestCoreLogTimestamp = undefined;
+      logger.err(`Unable to read Core debug log file at ${debugLogPath}`);
+      return undefined;
     }
   }
 }
