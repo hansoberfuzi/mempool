@@ -7,18 +7,21 @@ services:
       BACKEND_MAINNET_HTTP_HOST: "api"
     image: mempool/frontend:latest
     user: "1000:1000"
-    restart: on-failure
+    restart: always
     stop_grace_period: 1m
     command: "./wait-for db:3306 --timeout=720 -- nginx -g 'daemon off;'"
     ports:
-      - 80:8080
+      - 4080:8080
   api:
     environment:
-      MEMPOOL_BACKEND: "none"
-      CORE_RPC_HOST: "172.27.0.1"
+      ELECTRUM_HOST:"167.235.75.67"
+      ELECTRUM_PORT:"50002"
+      ELECTRUM_TLS:"true"
+      MEMPOOL_BACKEND: "electrum"
+      CORE_RPC_HOST: "167.235.75.67"
       CORE_RPC_PORT: "8332"
-      CORE_RPC_USERNAME: "mempool"
-      CORE_RPC_PASSWORD: "mempool"
+      CORE_RPC_USERNAME: "bitcoinuser"
+      CORE_RPC_PASSWORD: "TSE1FR8WBgKPMtXX5O7iwX1nYOZ3pCZj"
       DATABASE_ENABLED: "true"
       DATABASE_HOST: "db"
       DATABASE_DATABASE: "mempool"
@@ -27,7 +30,7 @@ services:
       STATISTICS_ENABLED: "true"
     image: mempool/backend:latest
     user: "1000:1000"
-    restart: on-failure
+    restart: always
     stop_grace_period: 1m
     command: "./wait-for-it.sh db:3306 --timeout=720 --strict -- ./start.sh"
     volumes:
@@ -40,7 +43,7 @@ services:
       MYSQL_ROOT_PASSWORD: "admin"
     image: mariadb:10.5.8
     user: "1000:1000"
-    restart: on-failure
+    restart: always
     stop_grace_period: 1m
     volumes:
       - ./mysql/data:/var/lib/mysql
